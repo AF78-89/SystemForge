@@ -21,3 +21,13 @@ EXE cross-compilado em Linux, XML validado. WPF, PowerShell, instalacao de updat
 
 ### v0.4.1
 New application icon, branded sidebar, Windows executable icon and desktop shortcut.
+
+## 0.5.0 Public Beta
+
+- Current-user startup entries: disable with JSON backup and restore without overwriting existing entries.
+- Selected official Windows Update drivers: administrator, backup and restore-point request required; updates requiring license acceptance or interaction must use Windows Update.
+- GPU engine counters and ACPI thermal zones when supported (not CPU/GPU core temperatures).
+- Native SFC and DISM repair with confirmation.
+- Refined dashboard and page-title transition.
+
+Windows runtime validation is required. Advanced residual removal, driver rollback UI and custom gaming profiles are not complete.

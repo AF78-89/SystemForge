@@ -31,7 +31,70 @@ function Quarantine($items){
     Add-Type -AssemblyName Microsoft.VisualBasic
     foreach($r in $items){try{if(!(Safe-File $r.Path)){throw 'Fora dos criterios de seguranca'}; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($r.Path,[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin);Row $r.Name $r.Path 'Enviado para reciclagem'}catch{Row $r.Name $_.Exception.Message 'Ignorado'}}
 }
+function Require-EngineAdmin {
+ if(!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Administrator required'}
+}
+function StartupEntries {
+ foreach($key in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce')){
+  if(!(Test-Path -LiteralPath $key)){continue}; $k=Get-Item -LiteralPath $key
+  foreach($n in $k.GetValueNames()){if(!$n){continue};[pscustomobject]@{Name=$n;Detail=[string]$k.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);Value='Enabled (current user)';StartupKey=$key;StartupName=$n}}
+ }
+}
+function StartupBackupPath { Join-Path (LocalData) 'startup-backups' }
+function StartupDisable($r){
+ $allowed=@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce')
+ if($r.StartupKey -notin $allowed -or !$r.StartupName){throw 'Select a current-user startup entry'}
+ $k=Get-Item -LiteralPath $r.StartupKey; $n=[string]$r.StartupName
+ if($n -notin $k.GetValueNames()){throw 'Entry no longer exists'}
+ $kind=$k.GetValueKind($n);if($kind -notin @('String','ExpandString')){throw 'Unsupported registry value'}
+ $v=$k.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+ if($v -cne $r.Detail){throw 'Entry changed; refresh the list'}
+ $dir=StartupBackupPath;New-Item -ItemType Directory -Path $dir -Force|Out-Null
+ $file=Join-Path $dir ([guid]::NewGuid().ToString()+'.json')
+ [pscustomobject]@{Key=$r.StartupKey;Name=$n;Data=$v;Kind=[string]$kind}|ConvertTo-Json|Set-Content -LiteralPath $file -Encoding UTF8
+ Remove-ItemProperty -LiteralPath $r.StartupKey -Name $n
+ Row $n $file 'Disabled; backup saved'
+}
+function StartupRestore($r){
+ $dir=StartupBackupPath;$file=[IO.Path]::GetFullPath([string]$r.BackupPath)
+ if([IO.Path]::GetDirectoryName($file) -ne $dir -or [IO.Path]::GetFileName($file) -notmatch '^[a-f0-9-]{36}\.json$'){throw 'Invalid backup'}
+ $b=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+ if($b.Key -notin @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce') -or !$b.Name -or $b.Kind -notin @('String','ExpandString')){throw 'Invalid backup data'}
+ if(!(Test-Path -LiteralPath $b.Key)){New-Item -Path $b.Key -Force|Out-Null};$k=Get-Item -LiteralPath $b.Key
+ if($b.Name -in $k.GetValueNames()){throw 'Existing entry will not be overwritten'}
+ New-ItemProperty -LiteralPath $b.Key -Name $b.Name -Value ([string]$b.Data) -PropertyType $b.Kind|Out-Null
+ Row $b.Name $b.Key 'Restored'
+}
+function DriverInstall($r){
+ Require-EngineAdmin
+ if($r.UpdateId -notmatch '^[a-fA-F0-9-]{36}$'){throw 'Select an official driver update first'}
+ $session=New-Object -ComObject Microsoft.Update.Session
+ $result=$session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Driver' and UpdateID='$($r.UpdateId)'")
+ $u=@($result.Updates|Where-Object {$_.Identity.RevisionNumber -eq $r.Revision})
+ if($u.Count -ne 1){throw 'Driver update changed; rescan'}
+ if(!$u[0].EulaAccepted){throw 'Driver requires license acceptance. Use Windows Update.'}
+ if($u[0].InstallationBehavior.CanRequestUserInput){throw 'Interactive driver: use Windows Update'}
+ $dest=Join-Path (LocalData) ('Drivers-'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $dest|Out-Null
+ & pnputil.exe /export-driver '*' $dest | Out-Null
+ if($LASTEXITCODE -ne 0){throw 'Driver backup failed; installation cancelled'}
+ Checkpoint-Computer -Description 'SystemForge driver update' -RestorePointType MODIFY_SETTINGS
+ $col=New-Object -ComObject Microsoft.Update.UpdateColl;[void]$col.Add($u[0]);$down=$session.CreateUpdateDownloader();$down.Updates=$col;$dr=$down.Download()
+ if($dr.ResultCode -ne 2){throw "Driver download failed: $($dr.ResultCode)"}
+ $installer=$session.CreateUpdateInstaller();$installer.Updates=$col;$result=$installer.Install()
+ Row $u[0].Title "Backup: $dest | Reboot required: $($result.RebootRequired)" "Windows Update result: $($result.ResultCode)"
+ if($result.ResultCode -ne 2){throw "Driver installation result: $($result.ResultCode)"}
+}
 switch($Operation){
+ 'StartupManage' {StartupEntries}
+ 'StartupDisable' {StartupDisable $Payload}
+ 'StartupBackups' {$dir=StartupBackupPath;if(Test-Path -LiteralPath $dir){Get-ChildItem -LiteralPath $dir -Filter '*.json' -File|ForEach-Object {try{$b=Get-Content -LiteralPath $_.FullName -Raw|ConvertFrom-Json;[pscustomobject]@{Name=$b.Name;Detail=$b.Data;Value='Backup';BackupPath=$_.FullName}}catch{}}}}
+ 'StartupRestore' {StartupRestore $Payload}
+ 'DriverInstall' {DriverInstall $Payload}
+ 'GPUUsage' {try{$gpu=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop; $gpu|Where-Object {$_.UtilizationPercentage -gt 0}|Sort-Object UtilizationPercentage -Descending|Select-Object -First 30|ForEach-Object {Row 'GPU engine' $_.Name "$($_.UtilizationPercentage)%"}}catch{Row 'GPU' 'Performance counters unavailable' 'Unsupported'}}
+ 'Thermal' {try{Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop|ForEach-Object {Row 'ACPI thermal zone' $_.InstanceName ('{0:N1} C' -f ($_.CurrentTemperature/10-273.15))}}catch{Row 'Temperature' 'ACPI sensors unavailable; not a CPU/GPU temperature reading' 'Unsupported'}}
+ 'RepairSFC' {Require-EngineAdmin;Native 'sfc.exe' @('/scannow')}
+ 'RepairDISM' {Require-EngineAdmin;Native 'dism.exe' @('/Online','/Cleanup-Image','/RestoreHealth')}
+
  'CleanerSummary' { $files=@(TempFiles);foreach($r in (Roots)){$m=$files | Where-Object {$_.FullName.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)} | Measure-Object Length -Sum;Row ([IO.Path]::GetFileName($r)) $r ("$($m.Count) ficheiros | $(Size $m.Sum)")}}
  'ProblemDevices' {Get-CimInstance Win32_PnPEntity | Where-Object {$_.ConfigManagerErrorCode -ne 0 -and $null -ne $_.ConfigManagerErrorCode} | ForEach-Object {Row $_.Name $_.PNPDeviceID ("Windows error $($_.ConfigManagerErrorCode)")}}
  'MemoryConsumers' {Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 | ForEach-Object {Row $_.ProcessName ("PID $($_.Id) | private $(Size $_.PrivateMemorySize64)") (Size $_.WorkingSet64)}}
@@ -62,7 +125,7 @@ switch($Operation){
 'Drivers' {Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {Row $_.DeviceName "$($_.Manufacturer) | $($_.DriverVersion) | $($_.InfName)" $(if($_.IsSigned){'Assinado'}else{'Nao assinado / desconhecido'})}}
 'DriverBackup' {$dest=Join-Path $Payload ('Drivers-'+(Get-Date -Format yyyyMMdd-HHmmss)); New-Item -ItemType Directory -Path $dest -Force|Out-Null; Native 'pnputil.exe' @('/export-driver','*',$dest); Row 'Backup' $dest 'Concluido'}
 'Programs' {Programs | Sort-Object Name}
-'Uninstall' { $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
+'Uninstall' { if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open SystemForge as a normal user to uninstall; the vendor can request elevation.'}; $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
 'Processes' {Get-Process | Sort-Object WorkingSet64 -Descending | ForEach-Object {Row $_.ProcessName "PID $($_.Id)" (Size $_.WorkingSet64)}}
 'Startup' {Get-CimInstance Win32_StartupCommand | ForEach-Object {Row $_.Name $_.Command $_.Location}}
 'Services' {Get-CimInstance Win32_Service | ForEach-Object {Row $_.DisplayName "$($_.Name) | $($_.StartMode)" $_.State}}
