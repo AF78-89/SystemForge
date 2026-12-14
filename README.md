@@ -31,3 +31,6 @@ New application icon, branded sidebar, Windows executable icon and desktop short
 - Refined dashboard and page-title transition.
 
 Windows runtime validation is required. Advanced residual removal, driver rollback UI and custom gaming profiles are not complete.
+
+## 0.5.1 Branding Update
+Flat icon matching AimForge proportions, updated executable and window branding. Create a desktop shortcut from Settings.
