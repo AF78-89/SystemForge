@@ -6,7 +6,7 @@ function Roots { if($script:cachedRoots){return $script:cachedRoots}; $script:ca
 function Safe-File($path){
     $p=[IO.Path]::GetFullPath($path); $valid=$false
     foreach($r in (Roots)){if($p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){$valid=$true;break}}
-    if(!$valid){return $false}; $f=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if(!$valid -or (CleanerExcluded $p)){return $false}; $f=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
     if(!$f -or $f.PSIsContainer -or $f.LastWriteTime -gt (Get-Date).AddDays(-7)){return $false}
     $cur=$f; while($cur){if($cur.Attributes -band [IO.FileAttributes]::ReparsePoint){return $false}; if($cur -is [IO.FileInfo]){$cur=$cur.Directory}else{$cur=$cur.Parent}}
     return $true
@@ -84,7 +84,48 @@ function DriverInstall($r){
  Row $u[0].Title "Backup: $dest | Reboot required: $($result.RebootRequired)" "Windows Update result: $($result.ResultCode)"
  if($result.ResultCode -ne 2){throw "Driver installation result: $($result.ResultCode)"}
 }
+
+function ResidualCandidates($name){
+ if(!$name -or $name.Length -lt 4 -or $name -match '[\\/:*?"<>|]' -or $name -in @('Microsoft','Windows','Packages','Programs','Temp','SystemForge','Common Files')){return}
+ foreach($base in @($env:LOCALAPPDATA,$env:APPDATA)){
+  $path=Join-Path $base $name
+  if(Test-Path -LiteralPath $path -PathType Container){
+   $item=Get-Item -LiteralPath $path -Force
+   if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+   Row 'Possible app data' $item.FullName 'Review manually; may contain personal data'
+  }
+ }
+ foreach($key in @("HKCU:\Software\$name")){
+  if(Test-Path -LiteralPath $key){Row 'Possible registry residue' $key 'Review only; not deleted'}
+ }
+}
+function UninstallHistoryFile {Join-Path (LocalData) 'uninstall-history.jsonl'}
+function RecordUninstall($name,$key,$code){
+ [pscustomobject]@{Name=$name;Key=$key;ExitCode=$code;Date=(Get-Date -Format s)}|ConvertTo-Json -Compress|Add-Content -LiteralPath (UninstallHistoryFile) -Encoding UTF8
+}
+function ResidualHistory {
+ $file=UninstallHistoryFile
+ if(!(Test-Path -LiteralPath $file)){return}
+ $installed=@(Programs)
+ foreach($line in (Get-Content -LiteralPath $file -Tail 200)){
+  try{$r=$line|ConvertFrom-Json}catch{continue}
+  if($r.ExitCode -ne 0 -or @($installed|Where-Object {$_.Name -eq $r.Name}).Count){continue}
+  ResidualCandidates $r.Name
+ }
+}
+function CleanerExclusionsFile {Join-Path (LocalData) 'cleaner-exclusions.txt'}
+function CleanerExcluded($path){
+ $file=CleanerExclusionsFile
+ if(Test-Path -LiteralPath $file){foreach($line in (Get-Content -LiteralPath $file)){if($line -and ($path -ieq $line -or $path.StartsWith($line.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase))){return $true}}}
+ return $false
+}
+
 switch($Operation){
+ 'ResidualHistory' {ResidualHistory}
+ 'CleanerExclude' {foreach($r in $Payload){if(!$r.Path -or !(Safe-File $r.Path)){continue};Add-Content -LiteralPath (CleanerExclusionsFile) -Value $r.Path -Encoding UTF8;Row $r.Name $r.Path 'Excluded'}}
+ 'CleanerExclusions' {if(Test-Path -LiteralPath (CleanerExclusionsFile)){Get-Content -LiteralPath (CleanerExclusionsFile)|Sort-Object -Unique|ForEach-Object {Row 'Excluded' $_ 'Protected'}}}
+ 'CleanerResetExclusions' {if(Test-Path -LiteralPath (CleanerExclusionsFile)){Remove-Item -LiteralPath (CleanerExclusionsFile)};Row 'Exclusions' 'List cleared' 'OK'}
+
  'StartupManage' {StartupEntries}
  'StartupDisable' {StartupDisable $Payload}
  'StartupBackups' {$dir=StartupBackupPath;if(Test-Path -LiteralPath $dir){Get-ChildItem -LiteralPath $dir -Filter '*.json' -File|ForEach-Object {try{$b=Get-Content -LiteralPath $_.FullName -Raw|ConvertFrom-Json;[pscustomobject]@{Name=$b.Name;Detail=$b.Data;Value='Backup';BackupPath=$_.FullName}}catch{}}}}
@@ -107,7 +148,7 @@ switch($Operation){
  }
  'Hardware' {Get-CimInstance Win32_VideoController | ForEach-Object {Row $_.Name $_.DriverVersion $_.VideoProcessor};Get-CimInstance Win32_PhysicalMemory | ForEach-Object {Row $_.DeviceLocator "$($_.Manufacturer) | $($_.Speed) MHz" (Size $_.Capacity)};Get-CimInstance Win32_BaseBoard | ForEach-Object {Row 'Motherboard' $_.Manufacturer $_.Product}}
  'DiskHealth' {Get-PhysicalDisk | ForEach-Object {Row $_.FriendlyName "$($_.MediaType) | $($_.OperationalStatus)" $_.HealthStatus}}
- 'ResidualReview' {$p=Get-ItemProperty -LiteralPath $Payload.Key;if($p.DisplayName -ne $Payload.Name){throw 'Program changed'};if($p.InstallLocation){Row 'Install location' $p.InstallLocation 'Review only - not safe to delete automatically'};Row 'Registry entry' $p.PSPath 'Review only';if(!$p.InstallLocation){Row 'Install location' 'Not provided by publisher' 'Unknown'}}
+ 'ResidualReview' {$p=Get-ItemProperty -LiteralPath $Payload.Key;if($p.DisplayName -ne $Payload.Name){throw 'Program changed'};if($p.InstallLocation){Row 'Install location' $p.InstallLocation 'Review only - not safe to delete automatically'};Row 'Registry entry' $p.PSPath 'Review only';ResidualCandidates $p.DisplayName;if(!$p.InstallLocation){Row 'Install location' 'Not provided by publisher' 'Unknown'}}
 
  'Overview' {Overview}
 'LargeFiles' {Walk-UserFiles $Payload | Where-Object Length -ge 100MB | Sort-Object Length -Descending | Select-Object -First 500 | ForEach-Object {Row $_.Name $_.FullName (Size $_.Length)}}
@@ -125,7 +166,7 @@ switch($Operation){
 'Drivers' {Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {Row $_.DeviceName "$($_.Manufacturer) | $($_.DriverVersion) | $($_.InfName)" $(if($_.IsSigned){'Assinado'}else{'Nao assinado / desconhecido'})}}
 'DriverBackup' {$dest=Join-Path $Payload ('Drivers-'+(Get-Date -Format yyyyMMdd-HHmmss)); New-Item -ItemType Directory -Path $dest -Force|Out-Null; Native 'pnputil.exe' @('/export-driver','*',$dest); Row 'Backup' $dest 'Concluido'}
 'Programs' {Programs | Sort-Object Name}
-'Uninstall' { if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open SystemForge as a normal user to uninstall; the vendor can request elevation.'}; $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
+'Uninstall' { if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open SystemForge as a normal user to uninstall; the vendor can request elevation.'}; $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;RecordUninstall $p.DisplayName $Payload.Key $proc.ExitCode;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
 'Processes' {Get-Process | Sort-Object WorkingSet64 -Descending | ForEach-Object {Row $_.ProcessName "PID $($_.Id)" (Size $_.WorkingSet64)}}
 'Startup' {Get-CimInstance Win32_StartupCommand | ForEach-Object {Row $_.Name $_.Command $_.Location}}
 'Services' {Get-CimInstance Win32_Service | ForEach-Object {Row $_.DisplayName "$($_.Name) | $($_.StartMode)" $_.State}}

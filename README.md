@@ -32,5 +32,10 @@ New application icon, branded sidebar, Windows executable icon and desktop short
 
 Windows runtime validation is required. Advanced residual removal, driver rollback UI and custom gaming profiles are not complete.
 
-## 0.5.1 Branding Update
+## 0.6.0 Branding Update
 Flat icon matching AimForge proportions, updated executable and window branding. Create a desktop shortcut from Settings.
+
+## 0.6.0 Maintenance Beta
+- Persistent cleaner exclusions, enforced during scan and deletion.
+- Local uninstall history and conservative post-uninstall residue review (exact app name only).
+- Residues are review-only; personal data and registry keys are not automatically removed.
