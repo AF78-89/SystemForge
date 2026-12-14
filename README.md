@@ -39,3 +39,8 @@ Flat icon matching AimForge proportions, updated executable and window branding.
 - Persistent cleaner exclusions, enforced during scan and deletion.
 - Local uninstall history and conservative post-uninstall residue review (exact app name only).
 - Residues are review-only; personal data and registry keys are not automatically removed.
+
+## 0.6.1
+- Interactive vendor uninstaller with live status, elapsed time, exit code and registry verification.
+- Fixed executable icon resource addresses and stable desktop shortcut icon.
+- Windows runtime testing remains required.

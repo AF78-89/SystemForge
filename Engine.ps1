@@ -120,6 +120,40 @@ function CleanerExcluded($path){
  return $false
 }
 
+function Invoke-VerifiedUninstall($item) {
+ $name=[string]$item.Name; $key=[string]$item.Key
+ if($key -notmatch '^Microsoft\.PowerShell\.Core\\Registry::HKEY_(LOCAL_MACHINE|CURRENT_USER)\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\[^\\]+$'){throw 'Entrada de desinstalacao invalida.'}
+ $p=Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+ if($p.DisplayName -ne $name -or !$p.UninstallString -or $p.NoRemove -eq 1){throw 'Desinstalador indisponivel ou protegido. Usa as Definicoes do Windows.'}
+ # Never run user-controlled registry commands elevated by this application.
+ if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Abre o SystemForge normalmente (sem administrador). O desinstalador oficial pedira UAC se necessario.'}
+ $cmd=[Environment]::ExpandEnvironmentVariables([string]$p.UninstallString).Trim()
+ if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}
+ elseif($cmd -match '^(.+?\.exe)(?:\s+|$)(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}
+ else{throw 'Formato nao suportado. Usa Aplicacoes Windows.'}
+ if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){
+  $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'
+  if($arguments -match '(?i)^\s*/[IX]\s*(\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\})(?:\s|$)'){$arguments='/x '+$Matches[1]}
+  else{throw 'Comando MSI nao reconhecido. Usa Aplicacoes Windows.'}
+ }
+ if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel do fornecedor nao localizado. Usa Aplicacoes Windows.'}
+ if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe','mshta.exe','regsvr32.exe')){throw 'Desinstalador indireto: usa Aplicacoes Windows.'}
+ $sp=@{FilePath=$exe;PassThru=$true;WindowStyle='Normal';ErrorAction='Stop'};if($arguments){$sp.ArgumentList=$arguments}
+ Write-Information "A abrir o desinstalador oficial de $name. Confirma a janela do fornecedor e o UAC, se aparecer." -InformationAction Continue
+ $proc=Start-Process @sp
+ Write-Information "Desinstalador iniciado (PID $($proc.Id)). Aguarda e conclui os passos na janela do fornecedor." -InformationAction Continue
+ $proc.WaitForExit(); $code=$proc.ExitCode
+ Write-Information "Processo terminou (codigo $code). A verificar o registo de programas..." -InformationAction Continue
+ $present=$true
+ for($i=0;$i -lt 15;$i++){
+  $present=Test-Path -LiteralPath $key -ErrorAction Stop
+  if(!$present){break}; Start-Sleep -Seconds 1
+ }
+ $state=if($code -eq 1602 -or $code -eq 1223){'Cancelado'}elseif($code -in @(1641,3010)){'Reinicio necessario'}elseif($code -eq 0 -and !$present){'Remocao confirmada no inventario'}elseif($code -eq 0){'Ainda listado - nao confirmado'}else{'Falhou ou terminou com aviso'}
+ RecordUninstall $name $key $code
+ [pscustomobject]@{Name=$name;Detail="Codigo de saida: $code | Entrada ainda presente: $present";Value=$state;ExitCode=$code;StillInstalled=$present}
+}
+
 switch($Operation){
  'ResidualHistory' {ResidualHistory}
  'CleanerExclude' {foreach($r in $Payload){if(!$r.Path -or !(Safe-File $r.Path)){continue};Add-Content -LiteralPath (CleanerExclusionsFile) -Value $r.Path -Encoding UTF8;Row $r.Name $r.Path 'Excluded'}}
@@ -166,7 +200,7 @@ switch($Operation){
 'Drivers' {Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {Row $_.DeviceName "$($_.Manufacturer) | $($_.DriverVersion) | $($_.InfName)" $(if($_.IsSigned){'Assinado'}else{'Nao assinado / desconhecido'})}}
 'DriverBackup' {$dest=Join-Path $Payload ('Drivers-'+(Get-Date -Format yyyyMMdd-HHmmss)); New-Item -ItemType Directory -Path $dest -Force|Out-Null; Native 'pnputil.exe' @('/export-driver','*',$dest); Row 'Backup' $dest 'Concluido'}
 'Programs' {Programs | Sort-Object Name}
-'Uninstall' { if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open SystemForge as a normal user to uninstall; the vendor can request elevation.'}; $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;RecordUninstall $p.DisplayName $Payload.Key $proc.ExitCode;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
+'Uninstall' { Invoke-VerifiedUninstall $Payload }
 'Processes' {Get-Process | Sort-Object WorkingSet64 -Descending | ForEach-Object {Row $_.ProcessName "PID $($_.Id)" (Size $_.WorkingSet64)}}
 'Startup' {Get-CimInstance Win32_StartupCommand | ForEach-Object {Row $_.Name $_.Command $_.Location}}
 'Services' {Get-CimInstance Win32_Service | ForEach-Object {Row $_.DisplayName "$($_.Name) | $($_.StartMode)" $_.State}}
