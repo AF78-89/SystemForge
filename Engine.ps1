@@ -32,6 +32,10 @@ function Quarantine($items){
     foreach($r in $items){try{if(!(Safe-File $r.Path)){throw 'Fora dos criterios de seguranca'}; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($r.Path,[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin);Row $r.Name $r.Path 'Enviado para reciclagem'}catch{Row $r.Name $_.Exception.Message 'Ignorado'}}
 }
 switch($Operation){
+ 'CleanerSummary' { $files=@(TempFiles);foreach($r in (Roots)){$m=$files | Where-Object {$_.FullName.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)} | Measure-Object Length -Sum;Row ([IO.Path]::GetFileName($r)) $r ("$($m.Count) ficheiros | $(Size $m.Sum)")}}
+ 'ProblemDevices' {Get-CimInstance Win32_PnPEntity | Where-Object {$_.ConfigManagerErrorCode -ne 0 -and $null -ne $_.ConfigManagerErrorCode} | ForEach-Object {Row $_.Name $_.PNPDeviceID ("Windows error $($_.ConfigManagerErrorCode)")}}
+ 'MemoryConsumers' {Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 | ForEach-Object {Row $_.ProcessName ("PID $($_.Id) | private $(Size $_.PrivateMemorySize64)") (Size $_.WorkingSet64)}}
+
  'AppUpdate' { & (Join-Path $PSScriptRoot 'Updater.ps1') }
  'AppDownload' {
   $u=$Payload; if($u.Url -notmatch '^https://github\.com/' -or $u.Hash -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid update'}

@@ -1,34 +1,28 @@
 name: Windows release
-
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag'
+        description: 'Existing release tag'
         required: true
-        default: 'v0.3.0'
-
+        default: 'v0.4.0'
 permissions:
   contents: write
-
 jobs:
   release:
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-
     steps:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
-
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24.x'
           cache: false
-
       - name: Validate PowerShell and XAML
         shell: powershell
         run: |
@@ -39,20 +33,14 @@ jobs:
           }
           [xml](Get-Content Main.xaml -Raw) | Out-Null
           [xml](Get-Content Theme.xaml -Raw) | Out-Null
-
       - name: Build
         shell: powershell
         run: |
           $version=$env:RELEASE_TAG.Substring(1)
-          if($version -ne (Get-Content VERSION -Raw).Trim()){
-            throw 'Version mismatch'
-          }
+          if($version -ne (Get-Content VERSION -Raw).Trim()){throw 'Version mismatch'}
           ./Build.ps1 -Repository $env:GITHUB_REPOSITORY -Version $version
-
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create $env:RELEASE_TAG dist/SystemForge.exe dist/SystemForge.exe.sha256 --verify-tag --generate-notes --prerelease
-          if ($LASTEXITCODE -ne 0) { throw 'Release failed' }
+        run: gh release create $env:RELEASE_TAG dist/SystemForge.exe dist/SystemForge.exe.sha256 --verify-tag --title "SystemForge $env:RELEASE_TAG - Public Beta" --generate-notes

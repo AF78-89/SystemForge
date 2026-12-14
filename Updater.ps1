@@ -11,7 +11,9 @@ if($Mode -eq 'Apply'){
 }
 if($env:SF_REPO -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or !$env:SF_EXE){throw 'Build with a GitHub repository to enable updates.'}
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$release=Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SF_REPO/releases/latest" -Headers @{'User-Agent'='SystemForge'} -TimeoutSec 20
+$releases=Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SF_REPO/releases?per_page=30" -Headers @{'User-Agent'='SystemForge'} -TimeoutSec 20
+$release=$releases | Where-Object {!$_.draft -and $_.tag_name -match '^v\d+\.\d+\.\d+$'} | Sort-Object {[version]$_.tag_name.Substring(1)} -Descending | Select-Object -First 1
+if(!$release){return}
 if($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$'){throw 'Invalid release version'}
 $v=[version]$Matches[1];if($v -le [version]$env:SF_VERSION){return}
 $prefix="https://github.com/$env:SF_REPO/releases/download/$($release.tag_name)/"

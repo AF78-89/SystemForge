@@ -1,12 +1,16 @@
-# SystemForge 0.3.0 — Windows x64
+# SystemForge 0.4.0 — Windows x64
 
 Aplicacao PowerShell 5.1 / WPF com tema AimForge Neon Arena. O EXE e um launcher Go que inclui os scripts; nao exige Go no PC do utilizador. Nao assinado digitalmente. Windows 10/11 x64 previsto. Sem instalacao de drivers automatica, sem remocao automatica de residuos de programas, sem temperaturas/GPU live.
 
 ## Executar
-Abra SystemForge.exe numa pasta do utilizador onde tenha permissao de escrita. Nao e necessario administrador para o uso normal. O EXE incluido foi compilado sem repositorio associado: atualizacoes ficam desativadas ate compilar/publicar com o seu repositorio. O launcher extrai os scripts numa pasta temporaria e usa PowerShell 5.1.
+Abra SystemForge.exe numa pasta do utilizador onde tenha permissao de escrita. Nao e necessario administrador para o uso normal. O EXE oficial esta associado ao repositorio AF78-89/SystemForge. O launcher extrai os scripts numa pasta temporaria e usa PowerShell 5.1.
 
 ## Atualizacoes
-Verifica automaticamente a primeira release estavel no arranque (sem administrador), tambem em Settings. Pede confirmacao antes de instalar, descarrega via HTTPS, verifica SHA256 e substitui o EXE depois de fechar; guarda o anterior em `.previous`. Se falhar, feche a app e restaure manualmente esse ficheiro. O SHA256 da mesma release deteta corrupcao, nao protege de comprometimento do repositorio. Proteja a conta GitHub com MFA; para distribuicao profissional use assinatura Authenticode e validacao de assinatura antes de atualizar. Nao use repositorio de terceiros. O updater nao deve ser executado elevado. Repositorios privados nao sao suportados.
+Verifica automaticamente a release mais recente (incluindo Beta) no arranque (sem administrador), tambem em Settings. Pede confirmacao antes de instalar, descarrega via HTTPS, verifica SHA256 e substitui o EXE depois de fechar; guarda o anterior em `.previous`. Se falhar, feche a app e restaure manualmente esse ficheiro. O SHA256 da mesma release deteta corrupcao, nao protege de comprometimento do repositorio. Proteja a conta GitHub com MFA; para distribuicao profissional use assinatura Authenticode e validacao de assinatura antes de atualizar. Nao use repositorio de terceiros. O updater nao deve ser executado elevado. Repositorios privados nao sao suportados.
+
+## Melhorias 0.4
+
+Monitorizacao suspensa quando minimizado ou durante tarefas; resumo de limpeza, dispositivos com problemas, maiores consumidores de memoria e abertura de local de resultados.
 
 ## Melhorias 0.3
 
