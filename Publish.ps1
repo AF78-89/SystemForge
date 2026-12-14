@@ -10,7 +10,7 @@ try {
  $existing=Invoke-GitChecked ls-remote --tags origin "refs/tags/$tag"
  if($existing){throw "Remote tag already exists: $tag"}
  Set-Content VERSION $Version -Encoding ASCII
- Invoke-GitChecked add -- VERSION SystemForge.ps1 Engine.ps1 Main.xaml Theme.xaml Updater.ps1 Build.ps1 Publish.ps1 launcher/main.go launcher/icon_windows_amd64.syso SystemForge.ico SystemForge.png .github README.md .gitignore Iniciar.cmd Instalar.ps1
+ Invoke-GitChecked add -- VERSION SystemForge.ps1 Engine.ps1 Main.xaml Theme.xaml Updater.ps1 Build.ps1 Publish.ps1 launcher/main.go launcher/icon_windows_amd64.syso SystemForge.ico SystemForge.png .github README.md .gitignore Iniciar.cmd Instalar.ps1 Instalar.cmd
  & $gitExe diff --cached --quiet
  if($LASTEXITCODE -eq 1){Invoke-GitChecked commit -m $Message}elseif($LASTEXITCODE -ne 0){throw 'git diff failed'}
  Invoke-GitChecked push origin HEAD:main

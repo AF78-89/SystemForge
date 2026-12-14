@@ -12,7 +12,7 @@ function Safe-File($path){
     return $true
 }
 function TempFiles { $seen=@{}; foreach($r in (Roots)){ $queue=[Collections.Generic.Queue[string]]::new(); $queue.Enqueue($r); while($queue.Count){$dir=$queue.Dequeue(); foreach($f in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)){if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}; if($f.PSIsContainer){$queue.Enqueue($f.FullName)}elseif(!$seen.ContainsKey($f.FullName) -and (Safe-File $f.FullName)){$seen[$f.FullName]=$true; $f}}}} }
-function Programs {foreach($base in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'){foreach($p in (Get-ItemProperty "$base\*" -ErrorAction SilentlyContinue)){if($p.DisplayName -and !$p.SystemComponent -and !$p.ParentKeyName){[pscustomobject]@{Name=$p.DisplayName;Detail="$($p.Publisher) | $($p.DisplayVersion)";Value=if($p.EstimatedSize){Size ($p.EstimatedSize*1KB)}else{'Desconhecido'};Key=$p.PSPath}}}}}
+function Programs {foreach($base in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'){foreach($p in (Get-ItemProperty "$base\*" -ErrorAction SilentlyContinue)){if($p.DisplayName -and !$p.SystemComponent -and !$p.ParentKeyName){[pscustomobject]@{Name=$p.DisplayName;Detail="$($p.Publisher) | $($p.DisplayVersion)";Value=if($p.EstimatedSize){Size ($p.EstimatedSize*1KB)}else{'Desconhecido'};Key=$p.PSPath;CanUninstall=([bool]$p.UninstallString -and $p.NoRemove -ne 1)}}}}}
 function Native($exe,$arguments){$lines=& $exe @arguments 2>&1; $code=$LASTEXITCODE; foreach($line in $lines){Row $exe ([string]$line) "Exit $code"}; if($code -ne 0){throw "$exe terminou com codigo $code"}}
 function Overview { $os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor; Row 'Windows' $os.Caption $os.Version; foreach($c in $cpu){Row 'CPU' $c.Name "$($c.LoadPercentage)%"}; Row 'RAM' "Total: $(Size ($os.TotalVisibleMemorySize*1KB))" (Size (($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)*1KB)); Get-CimInstance Win32_VideoController | ForEach-Object {Row 'GPU' $_.Name $_.DriverVersion}; foreach($d in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')){Row $d.DeviceID "Livre: $(Size $d.FreeSpace)" (Size $d.Size)} }
 function Walk-UserFiles($rootPath) {
@@ -116,7 +116,8 @@ function ResidualHistory {
 function CleanerExclusionsFile {Join-Path (LocalData) 'cleaner-exclusions.txt'}
 function CleanerExcluded($path){
  $file=CleanerExclusionsFile
- if(Test-Path -LiteralPath $file){foreach($line in (Get-Content -LiteralPath $file)){if($line -and ($path -ieq $line -or $path.StartsWith($line.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase))){return $true}}}
+ $lines=if($Operation -in @('Cleaner','CleanerSummary','SmartScan')){if(!$script:exclusionsLoaded){$script:exclusionsLoaded=$true;$script:exclusions=@(if(Test-Path -LiteralPath $file){Get-Content -LiteralPath $file})};$script:exclusions}else{if(Test-Path -LiteralPath $file){Get-Content -LiteralPath $file}}
+ foreach($line in $lines){if($line -and ($path -ieq $line -or $path.StartsWith($line.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase))){return $true}}
  return $false
 }
 
@@ -166,6 +167,15 @@ switch($Operation){
  'StartupBackups' {$dir=StartupBackupPath;if(Test-Path -LiteralPath $dir){Get-ChildItem -LiteralPath $dir -Filter '*.json' -File|ForEach-Object {try{$b=Get-Content -LiteralPath $_.FullName -Raw|ConvertFrom-Json;[pscustomobject]@{Name=$b.Name;Detail=$b.Data;Value='Backup';BackupPath=$_.FullName}}catch{}}}}
  'StartupRestore' {StartupRestore $Payload}
  'DriverInstall' {DriverInstall $Payload}
+ 'DriverBackups' {Get-ChildItem -LiteralPath (LocalData) -Directory -Filter 'Drivers-*' -ErrorAction SilentlyContinue | Where-Object {!($_.Attributes -band [IO.FileAttributes]::ReparsePoint)} | ForEach-Object {[pscustomobject]@{Name=$_.Name;Detail=$_.FullName;Value=$_.CreationTime.ToString('g');DriverBackupPath=$_.FullName}}}
+ 'DriverRestore' {
+  Require-EngineAdmin
+  $dir=Get-Item -LiteralPath $Payload.DriverBackupPath -ErrorAction Stop
+  if(!$dir.PSIsContainer -or $dir.Parent.FullName -ne (LocalData) -or $dir.Name -notmatch '^Drivers-[a-zA-Z0-9-]+$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid backup directory'}
+  $files=@(Walk-UserFiles $dir.FullName | Where-Object Extension -eq '.inf');if(!$files.Count){throw 'No INF files in backup'}
+  Checkpoint-Computer -Description 'SystemForge driver restore' -RestorePointType MODIFY_SETTINGS
+  foreach($f in $files){Write-Information "Restoring $($f.Name)" -InformationAction Continue;Native 'pnputil.exe' @('/add-driver',$f.FullName,'/install')}
+ }
  'GPUUsage' {try{$gpu=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop; $gpu|Where-Object {$_.UtilizationPercentage -gt 0}|Sort-Object UtilizationPercentage -Descending|Select-Object -First 30|ForEach-Object {Row 'GPU engine' $_.Name "$($_.UtilizationPercentage)%"}}catch{Row 'GPU' 'Performance counters unavailable' 'Unsupported'}}
  'Thermal' {try{Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop|ForEach-Object {Row 'ACPI thermal zone' $_.InstanceName ('{0:N1} C' -f ($_.CurrentTemperature/10-273.15))}}catch{Row 'Temperature' 'ACPI sensors unavailable; not a CPU/GPU temperature reading' 'Unsupported'}}
  'RepairSFC' {Require-EngineAdmin;Native 'sfc.exe' @('/scannow')}
@@ -191,7 +201,7 @@ switch($Operation){
 'FolderUsage' {foreach($dir in (Get-ChildItem -LiteralPath $Payload -Directory -Force -ErrorAction SilentlyContinue)){if($dir.Attributes -band [IO.FileAttributes]::ReparsePoint){continue};$m=Walk-UserFiles $dir.FullName | Measure-Object Length -Sum;Row $dir.Name "$($m.Count) ficheiros | $($dir.FullName)" (Size $m.Sum)}}
 'DriverUpdates' {DriverUpdates}
 'StoreApps' {Get-AppxPackage | Sort-Object Name | ForEach-Object {Row $_.Name $_.Publisher $_.Version}}
-'PowerUndo' {$file=Join-Path (LocalData) 'previous-power.txt';if(!(Test-Path -LiteralPath $file)){throw 'Sem plano anterior guardado'};$id=(Get-Content -LiteralPath $file -Raw).Trim();if($id -notmatch '^[0-9a-fA-F-]{36}$'){throw 'Plano invalido'};Native 'powercfg.exe' @('/setactive',$id)}
+'PowerUndo' {$file=Join-Path (LocalData) 'previous-power.txt';if(!(Test-Path -LiteralPath $file)){throw 'Sem plano anterior guardado'};$id=(Get-Content -LiteralPath $file -Raw).Trim();if($id -notmatch '^[0-9a-fA-F-]{36}$'){throw 'Plano invalido'};Native 'powercfg.exe' @('/setactive',$id);Remove-Item -LiteralPath $file}
 'BrowserPrivacy' {foreach($n in 'Google\Chrome','Microsoft\Edge','Mozilla\Firefox'){ $d=Join-Path $env:LOCALAPPDATA $n;Row $n $d $(if(Test-Path -LiteralPath $d){'Perfil local detetado'}else{'Nao detetado'})}}
 
 'SmartScan' {Overview; $f=@(TempFiles); Row 'Temporarios' "$($f.Count) ficheiros elegiveis" (Size (($f|Measure-Object Length -Sum).Sum)); Row 'Programas' 'Inventario de desinstalacao' @(Programs).Count; Row 'Drivers' 'Inventario local, nao verifica atualizacoes' @(Get-CimInstance Win32_PnPSignedDriver).Count}
@@ -201,12 +211,12 @@ switch($Operation){
 'Drivers' {Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {Row $_.DeviceName "$($_.Manufacturer) | $($_.DriverVersion) | $($_.InfName)" $(if($_.IsSigned){'Assinado'}else{'Nao assinado / desconhecido'})}}
 'DriverBackup' {$dest=Join-Path $Payload ('Drivers-'+(Get-Date -Format yyyyMMdd-HHmmss)); New-Item -ItemType Directory -Path $dest -Force|Out-Null; Native 'pnputil.exe' @('/export-driver','*',$dest); Row 'Backup' $dest 'Concluido'}
 'Programs' {Programs | Sort-Object Name}
-'Uninstall' { Invoke-VerifiedUninstall $Payload }
+ 'Uninstall' {foreach($item in @($Payload)){try{Invoke-VerifiedUninstall $item}catch{[pscustomobject]@{Name=$item.Name;Key=$item.Key;Value='Falhou / cancelado';Detail=$_.Exception.Message;StillInstalled=$true;ExitCode=-1}}}}
 'Processes' {Get-Process | Sort-Object WorkingSet64 -Descending | ForEach-Object {Row $_.ProcessName "PID $($_.Id)" (Size $_.WorkingSet64)}}
 'Startup' {Get-CimInstance Win32_StartupCommand | ForEach-Object {Row $_.Name $_.Command $_.Location}}
 'Services' {Get-CimInstance Win32_Service | ForEach-Object {Row $_.DisplayName "$($_.Name) | $($_.StartMode)" $_.State}}
 'Power' {Native 'powercfg.exe' @('/list')}
-'PowerSet' {if($Payload -notin @('SCHEME_BALANCED','SCHEME_MIN','SCHEME_MAX')){throw 'Plano invalido'};  $old=(& powercfg.exe /getactivescheme | Out-String);if($old -match '[0-9a-fA-F-]{36}') {Set-Content -LiteralPath (Join-Path (LocalData) 'previous-power.txt') -Value $Matches[0]}; Native 'powercfg.exe' @('/setactive',$Payload); Native 'powercfg.exe' @('/getactivescheme')}
+'PowerSet' {if($Payload -notin @('SCHEME_BALANCED','SCHEME_MIN','SCHEME_MAX')){throw 'Plano invalido'};  $old=(& powercfg.exe /getactivescheme | Out-String);if($old -match '[0-9a-fA-F-]{36}' -and !(Test-Path -LiteralPath (Join-Path (LocalData) 'previous-power.txt'))) {Set-Content -LiteralPath (Join-Path (LocalData) 'previous-power.txt') -Value $Matches[0]}; Native 'powercfg.exe' @('/setactive',$Payload); Native 'powercfg.exe' @('/getactivescheme')}
 'Security' {try{$m=Get-MpComputerStatus; Row 'Defender' 'Protecao em tempo real' $m.RealTimeProtectionEnabled;Row 'Defender' 'Antivirus ativo' $m.AntivirusEnabled}catch{Row 'Defender' $_.Exception.Message 'Indisponivel'}; Get-NetFirewallProfile | ForEach-Object {Row $_.Name 'Firewall' $_.Enabled}}
 'Disks' {Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {Row $_.DeviceID "Livre: $(Size $_.FreeSpace)" (Size $_.Size)}}
 'Network' {Get-NetIPConfiguration | ForEach-Object {Row $_.InterfaceAlias ($_.IPv4Address.IPAddress -join ', ') ($_.IPv4DefaultGateway.NextHop -join ', ')}}
