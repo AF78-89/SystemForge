@@ -11,6 +11,8 @@ $window = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($lay
 $theme = [Windows.Markup.XamlReader]::Parse((Get-Content -LiteralPath (Join-Path $root 'Theme.xaml') -Raw -Encoding UTF8))
 # Main.xaml uses dynamic resources so the original theme can be loaded at runtime.
 $window.Resources.MergedDictionaries.Add($theme)
+$window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new((Join-Path $root 'SystemForge.ico')))
+$window.FindName('BrandLogo').Source = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new((Join-Path $root 'SystemForge.png')))
 foreach($n in 'Nav','TitleText','Subtitle','Actions','Results','Status','Busy','Search','Summary','Cards','Minimize','Maximize','Close','Header','CpuValue','RamValue','DiskValue','CpuBar','RamBar','DiskBar','AdminLabel','ScanLabel','CpuGraph','RamGraph','DiskGraph','ExportResults','SelectionInfo','OpenLocation') { Set-Variable -Name $n -Value $window.FindName($n) -Scope Script }
 $script:rows = @(); $script:updateChecked=$false; $script:job = $null; $script:page = ''; $script:after = $null
 $script:admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

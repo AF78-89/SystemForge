@@ -1,4 +1,4 @@
-# SystemForge 0.4.0 — Windows x64
+# SystemForge 0.4.1 — Windows x64
 
 Aplicacao PowerShell 5.1 / WPF com tema AimForge Neon Arena. O EXE e um launcher Go que inclui os scripts; nao exige Go no PC do utilizador. Nao assinado digitalmente. Windows 10/11 x64 previsto. Sem instalacao de drivers automatica, sem remocao automatica de residuos de programas, sem temperaturas/GPU live.
 
@@ -18,3 +18,6 @@ Graficos de CPU/RAM/disco (40 amostras), reutilizacao do runspace de monitorizac
 
 ## Validacao
 EXE cross-compilado em Linux, XML validado. WPF, PowerShell, instalacao de updates e workflow ainda necessitam de testes reais no Windows. Teste numa VM e faca backup antes de operacoes destrutivas. O inventario de residuos e apenas uma revisao da localizacao e chave do programa selecionado, nao uma detecao completa apos desinstalacao.
+
+### v0.4.1
+New application icon, branded sidebar, Windows executable icon and desktop shortcut.

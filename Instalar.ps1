@@ -1,11 +1,15 @@
 ﻿#requires -Version 5.1
 $ErrorActionPreference='Stop'
+$source=Join-Path $PSScriptRoot 'dist\SystemForge.exe'
+if(!(Test-Path -LiteralPath $source)){throw 'Build or download SystemForge.exe first.'}
 $dest=Join-Path $env:LOCALAPPDATA 'Programs\SystemForge'
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
-foreach($file in 'SystemForge.ps1','Engine.ps1','Main.xaml','Theme.xaml','Updater.ps1','Iniciar.cmd','README.txt') {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $dest -Force}
+$exe=Join-Path $dest 'SystemForge.exe'
+Copy-Item -LiteralPath $source -Destination $exe -Force
 $shell=New-Object -ComObject WScript.Shell
 $link=$shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'SystemForge.lnk'))
-$link.TargetPath=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$link.Arguments='-NoProfile -ExecutionPolicy Bypass -STA -File "'+(Join-Path $dest 'SystemForge.ps1')+'"'
-$link.WorkingDirectory=$dest;$link.Save()
-Write-Host "SystemForge instalado em $dest"
+$link.TargetPath=$exe
+$link.IconLocation="$exe,0"
+$link.WorkingDirectory=$dest
+$link.Save()
+Write-Host "SystemForge installed: $exe"
