@@ -40,7 +40,14 @@ Flat icon matching AimForge proportions, updated executable and window branding.
 - Local uninstall history and conservative post-uninstall residue review (exact app name only).
 - Residues are review-only; personal data and registry keys are not automatically removed.
 
-## 0.6.1
+## 0.7.0
 - Interactive vendor uninstaller with live status, elapsed time, exit code and registry verification.
 - Fixed executable icon resource addresses and stable desktop shortcut icon.
 - Windows runtime testing remains required.
+
+## 0.7.0
+- Explicit single-row selection and selection-dependent uninstall actions.
+- Dark confirmation, error and result dialogs using the AimForge theme.
+- Uninstall waits for the official process and preserves the installed-program list.
+- Windows WPF selection smoke test in release workflow.
+- Windows end-to-end testing pending.

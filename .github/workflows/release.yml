@@ -7,7 +7,7 @@ on:
       tag:
         description: 'Existing release tag'
         required: true
-        default: 'v0.6.1'
+        default: 'v0.7.0'
 permissions:
   contents: write
 jobs:
@@ -33,6 +33,12 @@ jobs:
           }
           [xml](Get-Content Main.xaml -Raw) | Out-Null
           [xml](Get-Content Theme.xaml -Raw) | Out-Null
+      - name: WPF selection smoke test
+        shell: powershell
+        run: |
+          $env:SF_UI_TEST="1"
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ./SystemForge.ps1
+          if($LASTEXITCODE -ne 0){throw "WPF selection test failed"}
       - name: Build
         shell: powershell
         run: |

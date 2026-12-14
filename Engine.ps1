@@ -140,9 +140,10 @@ function Invoke-VerifiedUninstall($item) {
  if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe','mshta.exe','regsvr32.exe')){throw 'Desinstalador indireto: usa Aplicacoes Windows.'}
  $sp=@{FilePath=$exe;PassThru=$true;WindowStyle='Normal';ErrorAction='Stop'};if($arguments){$sp.ArgumentList=$arguments}
  Write-Information "A abrir o desinstalador oficial de $name. Confirma a janela do fornecedor e o UAC, se aparecer." -InformationAction Continue
+ $sp.Wait=$true
+ Write-Information 'A aguardar a conclusao do desinstalador oficial. Conclui os passos na janela do fornecedor.' -InformationAction Continue
  $proc=Start-Process @sp
- Write-Information "Desinstalador iniciado (PID $($proc.Id)). Aguarda e conclui os passos na janela do fornecedor." -InformationAction Continue
- $proc.WaitForExit(); $code=$proc.ExitCode
+ $code=$proc.ExitCode
  Write-Information "Processo terminou (codigo $code). A verificar o registo de programas..." -InformationAction Continue
  $present=$true
  for($i=0;$i -lt 15;$i++){
@@ -151,7 +152,7 @@ function Invoke-VerifiedUninstall($item) {
  }
  $state=if($code -eq 1602 -or $code -eq 1223){'Cancelado'}elseif($code -in @(1641,3010)){'Reinicio necessario'}elseif($code -eq 0 -and !$present){'Remocao confirmada no inventario'}elseif($code -eq 0){'Ainda listado - nao confirmado'}else{'Falhou ou terminou com aviso'}
  RecordUninstall $name $key $code
- [pscustomobject]@{Name=$name;Detail="Codigo de saida: $code | Entrada ainda presente: $present";Value=$state;ExitCode=$code;StillInstalled=$present}
+ [pscustomobject]@{Name=$name;Detail="Codigo de saida: $code | Entrada ainda presente: $present";Value=$state;ExitCode=$code;StillInstalled=$present;Key=$key}
 }
 
 switch($Operation){

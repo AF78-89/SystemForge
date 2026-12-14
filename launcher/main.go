@@ -12,7 +12,7 @@ import (
 
 //go:embed payload/*
 var payload embed.FS
-var version = "0.6.1"
+var version = "0.7.0"
 var repo = ""
 
 func fail(e error) {
