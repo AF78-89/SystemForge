@@ -1,0 +1,77 @@
+﻿param([string]$Operation,$Payload)
+$ErrorActionPreference='Stop'
+function Row($name,$detail,$value){[pscustomobject]@{Name=[string]$name;Detail=[string]$detail;Value=[string]$value}}
+function Size($n){'{0:N2} MB' -f ($n/1MB)}
+function Roots { if($script:cachedRoots){return $script:cachedRoots}; $script:cachedRoots=@(@((Join-Path $env:LOCALAPPDATA 'Temp'),(Join-Path $env:LOCALAPPDATA 'D3DSCache'),(Join-Path $env:LOCALAPPDATA 'NVIDIA\DXCache'),(Join-Path $env:LOCALAPPDATA 'AMD\DxCache'),(Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\Default\Cache'),(Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data\Default\Cache')) | Where-Object {$_ -and (Test-Path -LiteralPath $_)} | ForEach-Object {[IO.Path]::GetFullPath($_).TrimEnd('\')} | Select-Object -Unique); $script:cachedRoots }
+function Safe-File($path){
+    $p=[IO.Path]::GetFullPath($path); $valid=$false
+    foreach($r in (Roots)){if($p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){$valid=$true;break}}
+    if(!$valid){return $false}; $f=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if(!$f -or $f.PSIsContainer -or $f.LastWriteTime -gt (Get-Date).AddDays(-7)){return $false}
+    $cur=$f; while($cur){if($cur.Attributes -band [IO.FileAttributes]::ReparsePoint){return $false}; if($cur -is [IO.FileInfo]){$cur=$cur.Directory}else{$cur=$cur.Parent}}
+    return $true
+}
+function TempFiles { $seen=@{}; foreach($r in (Roots)){ $queue=[Collections.Generic.Queue[string]]::new(); $queue.Enqueue($r); while($queue.Count){$dir=$queue.Dequeue(); foreach($f in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)){if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}; if($f.PSIsContainer){$queue.Enqueue($f.FullName)}elseif(!$seen.ContainsKey($f.FullName) -and (Safe-File $f.FullName)){$seen[$f.FullName]=$true; $f}}}} }
+function Programs {foreach($base in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'){foreach($p in (Get-ItemProperty "$base\*" -ErrorAction SilentlyContinue)){if($p.DisplayName -and !$p.SystemComponent -and !$p.ParentKeyName){[pscustomobject]@{Name=$p.DisplayName;Detail="$($p.Publisher) | $($p.DisplayVersion)";Value=if($p.EstimatedSize){Size ($p.EstimatedSize*1KB)}else{'Desconhecido'};Key=$p.PSPath}}}}}
+function Native($exe,$arguments){$lines=& $exe @arguments 2>&1; $code=$LASTEXITCODE; foreach($line in $lines){Row $exe ([string]$line) "Exit $code"}; if($code -ne 0){throw "$exe terminou com codigo $code"}}
+function Overview { $os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor; Row 'Windows' $os.Caption $os.Version; foreach($c in $cpu){Row 'CPU' $c.Name "$($c.LoadPercentage)%"}; Row 'RAM' "Total: $(Size ($os.TotalVisibleMemorySize*1KB))" (Size (($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)*1KB)); Get-CimInstance Win32_VideoController | ForEach-Object {Row 'GPU' $_.Name $_.DriverVersion}; foreach($d in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')){Row $d.DeviceID "Livre: $(Size $d.FreeSpace)" (Size $d.Size)} }
+function Walk-UserFiles($rootPath) {
+    $rootItem=Get-Item -LiteralPath $rootPath -ErrorAction Stop
+    if(!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Escolhe uma pasta normal.'}
+    $q=[Collections.Generic.Queue[string]]::new(); $q.Enqueue($rootItem.FullName)
+    while($q.Count){foreach($f in (Get-ChildItem -LiteralPath ($q.Dequeue()) -Force -ErrorAction SilentlyContinue)){if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){continue};if($f.PSIsContainer){$q.Enqueue($f.FullName)}else{$f}}}
+}
+function DriverUpdates {
+    $session=New-Object -ComObject Microsoft.Update.Session
+    $searcher=$session.CreateUpdateSearcher(); $result=$searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
+    foreach($u in $result.Updates){[pscustomobject]@{Name=$u.Title;Detail="$($u.DriverManufacturer) | $($u.DriverModel)";Value='Disponivel';UpdateId=$u.Identity.UpdateID;Revision=$u.Identity.RevisionNumber}}
+}
+function LocalData { Join-Path $env:LOCALAPPDATA 'SystemForge' }
+function Quarantine($items){
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    foreach($r in $items){try{if(!(Safe-File $r.Path)){throw 'Fora dos criterios de seguranca'}; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($r.Path,[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin);Row $r.Name $r.Path 'Enviado para reciclagem'}catch{Row $r.Name $_.Exception.Message 'Ignorado'}}
+}
+switch($Operation){
+ 'AppUpdate' { & (Join-Path $PSScriptRoot 'Updater.ps1') }
+ 'AppDownload' {
+  $u=$Payload; if($u.Url -notmatch '^https://github\.com/' -or $u.Hash -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid update'}
+  $file=Join-Path ([IO.Path]::GetDirectoryName($env:SF_EXE)) ('SystemForge-'+[guid]::NewGuid().ToString()+'.download')
+  try{Invoke-WebRequest -UseBasicParsing -Uri $u.Url -OutFile $file -TimeoutSec 120;if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $u.Hash){throw 'Checksum mismatch'};[pscustomobject]@{Name='Update';Detail=$file;Value='Verified SHA256';Path=$file;Hash=$u.Hash}}catch{Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue;throw}
+ }
+ 'Hardware' {Get-CimInstance Win32_VideoController | ForEach-Object {Row $_.Name $_.DriverVersion $_.VideoProcessor};Get-CimInstance Win32_PhysicalMemory | ForEach-Object {Row $_.DeviceLocator "$($_.Manufacturer) | $($_.Speed) MHz" (Size $_.Capacity)};Get-CimInstance Win32_BaseBoard | ForEach-Object {Row 'Motherboard' $_.Manufacturer $_.Product}}
+ 'DiskHealth' {Get-PhysicalDisk | ForEach-Object {Row $_.FriendlyName "$($_.MediaType) | $($_.OperationalStatus)" $_.HealthStatus}}
+ 'ResidualReview' {$p=Get-ItemProperty -LiteralPath $Payload.Key;if($p.DisplayName -ne $Payload.Name){throw 'Program changed'};if($p.InstallLocation){Row 'Install location' $p.InstallLocation 'Review only - not safe to delete automatically'};Row 'Registry entry' $p.PSPath 'Review only';if(!$p.InstallLocation){Row 'Install location' 'Not provided by publisher' 'Unknown'}}
+
+ 'Overview' {Overview}
+'LargeFiles' {Walk-UserFiles $Payload | Where-Object Length -ge 100MB | Sort-Object Length -Descending | Select-Object -First 500 | ForEach-Object {Row $_.Name $_.FullName (Size $_.Length)}}
+'Duplicates' { $groups=Walk-UserFiles $Payload | Where-Object Length -gt 0 | Group-Object Length | Where-Object Count -gt 1; foreach($g in $groups){$hashed=foreach($f in $g.Group){try{[pscustomobject]@{File=$f;Hash=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash}}catch{}}; foreach($h in ($hashed | Group-Object Hash | Where-Object Count -gt 1)){foreach($item in $h.Group){Row $item.File.Name $item.File.FullName "$(Size $item.File.Length) | $($h.Name.Substring(0,12))"}}}}
+'FolderUsage' {foreach($dir in (Get-ChildItem -LiteralPath $Payload -Directory -Force -ErrorAction SilentlyContinue)){if($dir.Attributes -band [IO.FileAttributes]::ReparsePoint){continue};$m=Walk-UserFiles $dir.FullName | Measure-Object Length -Sum;Row $dir.Name "$($m.Count) ficheiros | $($dir.FullName)" (Size $m.Sum)}}
+'DriverUpdates' {DriverUpdates}
+'StoreApps' {Get-AppxPackage | Sort-Object Name | ForEach-Object {Row $_.Name $_.Publisher $_.Version}}
+'PowerUndo' {$file=Join-Path (LocalData) 'previous-power.txt';if(!(Test-Path -LiteralPath $file)){throw 'Sem plano anterior guardado'};$id=(Get-Content -LiteralPath $file -Raw).Trim();if($id -notmatch '^[0-9a-fA-F-]{36}$'){throw 'Plano invalido'};Native 'powercfg.exe' @('/setactive',$id)}
+'BrowserPrivacy' {foreach($n in 'Google\Chrome','Microsoft\Edge','Mozilla\Firefox'){ $d=Join-Path $env:LOCALAPPDATA $n;Row $n $d $(if(Test-Path -LiteralPath $d){'Perfil local detetado'}else{'Nao detetado'})}}
+
+'SmartScan' {Overview; $f=@(TempFiles); Row 'Temporarios' "$($f.Count) ficheiros elegiveis" (Size (($f|Measure-Object Length -Sum).Sum)); Row 'Programas' 'Inventario de desinstalacao' @(Programs).Count; Row 'Drivers' 'Inventario local, nao verifica atualizacoes' @(Get-CimInstance Win32_PnPSignedDriver).Count}
+'Cleaner' {foreach($f in (TempFiles)){[pscustomobject]@{Name=$f.Name;Detail=$f.FullName;Value=Size $f.Length;Path=$f.FullName;Bytes=$f.Length}}}
+'RecycleClean' {Quarantine $Payload}
+'Clean' {foreach($r in $Payload){try{if(!(Safe-File $r.Path)){throw 'Ficheiro fora dos criterios de seguranca'}; Remove-Item -LiteralPath $r.Path -Force; Row $r.Name $r.Path 'Eliminado'}catch{Row $r.Name $_.Exception.Message 'Ignorado'}}}
+'Drivers' {Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {Row $_.DeviceName "$($_.Manufacturer) | $($_.DriverVersion) | $($_.InfName)" $(if($_.IsSigned){'Assinado'}else{'Nao assinado / desconhecido'})}}
+'DriverBackup' {$dest=Join-Path $Payload ('Drivers-'+(Get-Date -Format yyyyMMdd-HHmmss)); New-Item -ItemType Directory -Path $dest -Force|Out-Null; Native 'pnputil.exe' @('/export-driver','*',$dest); Row 'Backup' $dest 'Concluido'}
+'Programs' {Programs | Sort-Object Name}
+'Uninstall' { $p=Get-ItemProperty -LiteralPath $Payload.Key; if($p.DisplayName -ne $Payload.Name -or !$p.UninstallString){throw 'Desinstalador indisponivel'}; $cmd=$p.UninstallString.Trim(); if($cmd -match '^"([^"]+)"\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}elseif($cmd -match '^(.+?\.exe)\s*(.*)$'){$exe=$Matches[1];$arguments=$Matches[2]}else{throw 'Formato de desinstalador nao suportado; usa Definicoes do Windows'}; if([IO.Path]::GetFileName($exe) -ieq 'msiexec.exe'){ $exe=Join-Path $env:SystemRoot 'System32\msiexec.exe'; $arguments=$arguments -replace '^/I','/X' }; if(![IO.Path]::IsPathRooted($exe) -or !(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Executavel nao localizado'}; if([IO.Path]::GetFileName($exe) -in @('cmd.exe','powershell.exe','pwsh.exe','wscript.exe','cscript.exe','rundll32.exe')){throw 'Desinstalador indireto: usa Definicoes do Windows'}; $sp=@{FilePath=$exe;PassThru=$true;Wait=$true};if($arguments){$sp.ArgumentList=$arguments};$proc=Start-Process @sp;Row $p.DisplayName 'Desinstalador terminado; confirma na lista de programas' $proc.ExitCode}
+'Processes' {Get-Process | Sort-Object WorkingSet64 -Descending | ForEach-Object {Row $_.ProcessName "PID $($_.Id)" (Size $_.WorkingSet64)}}
+'Startup' {Get-CimInstance Win32_StartupCommand | ForEach-Object {Row $_.Name $_.Command $_.Location}}
+'Services' {Get-CimInstance Win32_Service | ForEach-Object {Row $_.DisplayName "$($_.Name) | $($_.StartMode)" $_.State}}
+'Power' {Native 'powercfg.exe' @('/list')}
+'PowerSet' {if($Payload -notin @('SCHEME_BALANCED','SCHEME_MIN','SCHEME_MAX')){throw 'Plano invalido'};  $old=(& powercfg.exe /getactivescheme | Out-String);if($old -match '[0-9a-fA-F-]{36}') {Set-Content -LiteralPath (Join-Path (LocalData) 'previous-power.txt') -Value $Matches[0]}; Native 'powercfg.exe' @('/setactive',$Payload); Native 'powercfg.exe' @('/getactivescheme')}
+'Security' {try{$m=Get-MpComputerStatus; Row 'Defender' 'Protecao em tempo real' $m.RealTimeProtectionEnabled;Row 'Defender' 'Antivirus ativo' $m.AntivirusEnabled}catch{Row 'Defender' $_.Exception.Message 'Indisponivel'}; Get-NetFirewallProfile | ForEach-Object {Row $_.Name 'Firewall' $_.Enabled}}
+'Disks' {Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {Row $_.DeviceID "Livre: $(Size $_.FreeSpace)" (Size $_.Size)}}
+'Network' {Get-NetIPConfiguration | ForEach-Object {Row $_.InterfaceAlias ($_.IPv4Address.IPAddress -join ', ') ($_.IPv4DefaultGateway.NextHop -join ', ')}}
+'DNS' {Clear-DnsClientCache; Row 'DNS' 'Cache local limpa' 'OK'}
+'SFC' {Native 'sfc.exe' @('/verifyonly')}
+'DISM' {Native 'dism.exe' @('/Online','/Cleanup-Image','/ScanHealth')}
+'RestoreList' {Get-ComputerRestorePoint | ForEach-Object {Row $_.Description $_.CreationTime $_.SequenceNumber}}
+'RestoreCreate' {Checkpoint-Computer -Description 'SystemForge manual' -RestorePointType MODIFY_SETTINGS; Row 'Restauro' 'Pedido ao Windows concluido; verifica na lista' 'OK'}
+'History' {if(Test-Path -LiteralPath $Payload){Get-Content -LiteralPath $Payload -Tail 500 | ForEach-Object {Row 'Log' $_ ''}}}
+default {throw 'Operacao desconhecida'}
+}

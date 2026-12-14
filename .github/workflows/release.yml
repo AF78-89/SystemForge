@@ -1,0 +1,36 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Validate PowerShell and XAML
+        shell: powershell
+        run: |
+          Get-ChildItem *.ps1 | ForEach-Object {
+            $tokens=$null; $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if($errors.Count){throw ($errors | Out-String)}
+          }
+          [xml](Get-Content Main.xaml -Raw) | Out-Null
+          [xml](Get-Content Theme.xaml -Raw) | Out-Null
+      - name: Build
+        shell: powershell
+        run: |
+          $version=$env:GITHUB_REF_NAME.Substring(1)
+          if($version -ne (Get-Content VERSION -Raw).Trim()){throw 'Version mismatch'}
+          ./Build.ps1 -Repository $env:GITHUB_REPOSITORY -Version $version
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist/SystemForge.exe dist/SystemForge.exe.sha256 --verify-tag --generate-notes
